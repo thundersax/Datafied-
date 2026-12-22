@@ -1,0 +1,93 @@
+name: Build CfgProbe
+
+# Runs only when the owner pushes to main or starts it by hand.
+# No pull_request trigger, so forks never get access to the secrets.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'cfgprobe/**'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+env:
+  DEVICE: epix2pro51mm
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
+      GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+      CIQ_AGREEMENT_HASH: ${{ secrets.CIQ_AGREEMENT_HASH }}
+      DEV_KEY_B64: ${{ secrets.DEV_KEY_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install the Connect IQ SDK manager CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/ciq"
+          cd "$RUNNER_TEMP/ciq"
+          curl -s https://raw.githubusercontent.com/lindell/connect-iq-sdk-manager-cli/master/install.sh | sh
+          BIN=$(find "$RUNNER_TEMP/ciq" -type f -name 'connect-iq-sdk-manager' | head -n1)
+          if [ -n "$BIN" ]; then
+            echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
+          elif ! command -v connect-iq-sdk-manager; then
+            echo "CLI not found after install"; exit 1
+          fi
+
+      - name: Garmin agreement
+        run: |
+          # First run: no hash yet. Print the agreement and its hash, then stop.
+          # Read it, and if you accept, save the hash as the CIQ_AGREEMENT_HASH secret.
+          if [ -z "$CIQ_AGREEMENT_HASH" ]; then
+            echo "CIQ_AGREEMENT_HASH is not set. Showing the agreement so you can read it."
+            connect-iq-sdk-manager agreement view
+            exit 1
+          fi
+          connect-iq-sdk-manager agreement accept --agreement-hash "$CIQ_AGREEMENT_HASH" \
+            || connect-iq-sdk-manager agreement accept --acceptance-hash "$CIQ_AGREEMENT_HASH"
+
+      - name: Log in to Garmin
+        run: |
+          if [ -z "$GARMIN_USERNAME" ] || [ -z "$GARMIN_PASSWORD" ]; then
+            echo "Set the GARMIN_USERNAME and GARMIN_PASSWORD secrets."; exit 1
+          fi
+          connect-iq-sdk-manager login
+
+      - name: Download SDK and device files
+        run: |
+          connect-iq-sdk-manager sdk list || true
+          connect-iq-sdk-manager sdk set ">=6.2.0"
+          connect-iq-sdk-manager sdk current-path
+          connect-iq-sdk-manager device download --manifest=cfgprobe/manifest.xml
+
+      - name: Developer key
+        run: |
+          # Use the saved key if there is one, otherwise make a throwaway key for this run.
+          if [ -n "$DEV_KEY_B64" ]; then
+            echo "$DEV_KEY_B64" | base64 -d > "$RUNNER_TEMP/developer_key.der"
+          else
+            java cfgprobe/tools/GenKey.java "$RUNNER_TEMP/developer_key.der"
+          fi
+
+      - name: Compile
+        run: |
+          export PATH="$(connect-iq-sdk-manager sdk current-path --bin):$PATH"
+          mkdir -p out
+          cd cfgprobe
+          monkeyc -d "$DEVICE" -f monkey.jungle -o ../out/CfgProbe.prg -y "$RUNNER_TEMP/developer_key.der" -w
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CfgProbe-prg
+          path: out/CfgProbe.prg
+          retention-days: 14
