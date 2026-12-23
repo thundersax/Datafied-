@@ -53,8 +53,14 @@ jobs:
             connect-iq-sdk-manager agreement view
             exit 1
           fi
-          connect-iq-sdk-manager agreement accept --agreement-hash "$CIQ_AGREEMENT_HASH" \
-            || connect-iq-sdk-manager agreement accept --acceptance-hash "$CIQ_AGREEMENT_HASH"
+          # Keep only hex digits, in case the secret was pasted with spaces, quotes or a newline.
+          HASH=$(printf '%s' "$CIQ_AGREEMENT_HASH" | tr -cd '0-9A-Fa-f')
+          if [ "${#HASH}" -ne 32 ]; then
+            echo "CIQ_AGREEMENT_HASH should be 32 hex characters, but only ${#HASH} usable characters were found."
+            echo "The value to save is the one printed after 'Current Hash:' in the first run."
+            exit 1
+          fi
+          connect-iq-sdk-manager agreement accept --agreement-hash "$HASH"
 
       - name: Log in to Garmin
         run: |
